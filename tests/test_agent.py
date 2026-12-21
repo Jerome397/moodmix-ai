@@ -75,7 +75,57 @@ def test_studio_keeps_last_mix_on_failure(monkeypatch):
     from streamlit.testing.v1 import AppTest
     from backend.generation import ProviderFailure
     monkeypatch.setattr(agent, 'create_mix', lambda *args: (_ for _ in ()).throw(ProviderFailure('Quota reached')))
-    ui = AppTest.from_file(Path(__file__).resolve().parents[1] / 'app/agent_app.py').run()
+    ui = AppTest.from_file(Path(__file__).resolve().parents[1] / 'app/agent_app.py', default_timeout=20).run()
     ui.chat_input[0].set_value('Jazz please').run()
     assert not ui.exception
     assert ui.error[0].value == 'Quota reached'
+    assert ui.session_state['studio_failed_request']['message'] == 'Jazz please'
+
+
+def test_studio_retry_preserves_context_and_does_not_retry_on_rerun(monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from backend.generation import ProviderFailure
+    from backend.catalog import load_catalog
+    from backend.recommendation import baseline, retrieve
+    request = brief().preferences
+    candidates = retrieve(load_catalog(), request)
+    plan = baseline(candidates, request)
+    lookup = {t.track_id: t for t in candidates}
+    mix = {'brief': brief().model_dump(), 'plan': plan.model_dump(), 'tracks': [lookup[t.track_id].model_dump() for t in plan.tracks],
+           'method': 'agent', 'provider_calls': 3, 'duration_seconds': 600, 'critique_completed': True, 'critique': 'Reviewed', 'events': []}
+    calls = []
+    def create(message, previous, audio):
+        calls.append((message, previous, audio))
+        if len(calls) == 1:
+            raise ProviderFailure('Gemini is temporarily unavailable (HTTP 503).')
+        return mix
+    monkeypatch.setattr(agent, 'create_mix', create)
+    ui = AppTest.from_file(Path(__file__).resolve().parents[1] / 'app/agent_app.py', default_timeout=20).run()
+    ui.session_state['studio_mix'] = mix
+    ui.chat_input[0].set_value('Make it calmer').run()
+    assert not ui.exception and len(calls) == 1
+    assert ui.session_state['studio_mix'] == mix
+    ui.run()
+    assert len(calls) == 1  # No request just for rendering the error state.
+    next(b for b in ui.button if b.label == 'Try again').click().run()
+    assert not ui.exception and len(calls) == 2
+    assert calls[0] == calls[1]
+    assert len(ui.session_state['studio_chat']) == 2
+    assert 'studio_failed_request' not in ui.session_state
+
+
+def test_agent_503_is_sanitized_and_does_not_retry(monkeypatch):
+    import httpx
+    from backend.generation import Settings, ProviderFailure
+    monkeypatch.setattr(agent, 'Settings', lambda: Settings(_env_file=None, gemini_api_key='test-secret'))
+    calls = []
+    def post(self, url, **kwargs):
+        calls.append(url)
+        return httpx.Response(503, request=httpx.Request('POST', url), text='private provider detail')
+    monkeypatch.setattr(httpx.Client, 'post', post)
+    with pytest.raises(ProviderFailure, match='temporarily busy') as error:
+        agent.ask(agent.Brief, 'test', {})
+    assert len(calls) == 1
+    assert 'private provider detail' not in str(error.value)
+    assert 'test-secret' not in str(error.value)

@@ -63,6 +63,10 @@ def ask(model, system, payload):
         text = ''.join(p.get('text', '') for p in candidate['content']['parts'] if not p.get('thought'))
         return model.model_validate_json(text)
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (502, 503, 504):
+            raise ProviderFailure(f'Gemini is temporarily busy or unavailable (HTTP {exc.response.status_code}). Wait a moment, then choose Try again.') from None
+        if exc.response.status_code == 429:
+            raise ProviderFailure('Gemini quota or rate limit reached (HTTP 429). Wait and check your project quota before trying again.') from None
         raise ProviderFailure(f'Gemini unavailable (HTTP {exc.response.status_code}). Your last mix is preserved; try again later.') from None
     except httpx.RequestError:
         raise ProviderFailure('Gemini could not be reached. Your last mix is preserved.') from None

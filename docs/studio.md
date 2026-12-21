@@ -1,5 +1,7 @@
 # MoodMix Studio: separate conversational agent
 
+When Gemini is temporarily unavailable, Studio saves the failed message and its previous-mix/audio context. **Try again** explicitly repeats that request without retyping, while the last successful mix remains visible. Rendering the error page does not make provider calls. A retry is a new bounded attempt of up to five calls, so quota use remains visible. **Start a new mix** clears the saved failed request as well. HTTP 502/503/504 messages describe temporary provider unavailability, and HTTP 429 describes quota/rate limiting. These controls improve recovery but cannot restore an unavailable hosted service.
+
 The original application remains on port 8501 with its existing code and one-time musical-instructions field. The new app is launched separately:
 
 ```powershell

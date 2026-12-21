@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import json
+from copy import deepcopy
 from html import escape
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import streamlit as st
@@ -17,7 +18,7 @@ st.caption('CONVERSATIONAL MUSIC AGENT · EXPERIMENTAL')
 st.sidebar.link_button('Open original MoodMix ↗', 'http://127.0.0.1:8501')
 st.sidebar.caption('Uses your existing Gemini key. Up to five Gemini requests per message. No automatic retries. Audio analysis runs locally.')
 if st.sidebar.button('Start a new mix'):
-    for key in ['studio_mix', 'studio_chat', 'studio_audio']:
+    for key in ['studio_mix', 'studio_chat', 'studio_audio', 'studio_failed_request']:
         st.session_state.pop(key, None)
     st.rerun()
 with st.sidebar.expander('Optional audio inspiration'):
@@ -45,18 +46,32 @@ st.html('<div class="hero"><span class="eyebrow">Tell us where the music should 
 for entry in st.session_state.get('studio_chat', []):
     with st.chat_message(entry['role']):
         st.write(entry['content'])
+job = None
+if failed := st.session_state.get('studio_failed_request'):
+    st.error(failed['error'])
+    st.caption('Your request is saved. ' + ('Your last successful mix is still shown below.' if st.session_state.get('studio_mix') else 'No playlist has been created yet.'))
+    with st.expander('Your saved request'):
+        st.write(failed['message'])
+    if st.button('Try again', type='primary'):
+        job = failed
+    st.caption('Retrying starts a new attempt with the same request and context, using up to five Gemini calls. You can also submit a different request below.')
 message = st.chat_input('Try: 15 minutes of gentle jazz, building toward a lively finish', max_chars=2000)
 if message:
+    job = {'message': message, 'previous': deepcopy(st.session_state.get('studio_mix')),
+           'audio': deepcopy(st.session_state.get('studio_audio'))}
+if job:
     try:
         with st.spinner('Planning, searching, validating and reviewing your mix…'):
-            result = create_mix(message, st.session_state.get('studio_mix'), st.session_state.get('studio_audio'))
+            result = create_mix(job['message'], job['previous'], job['audio'])
         st.session_state['studio_mix'] = result
+        st.session_state.pop('studio_failed_request', None)
         history = st.session_state.setdefault('studio_chat', [])
-        history.extend([{'role': 'user', 'content': message}, {'role': 'assistant', 'content': result['brief']['summary']}])
+        history.extend([{'role': 'user', 'content': job['message']}, {'role': 'assistant', 'content': result['brief']['summary']}])
         st.session_state['studio_chat'] = history[-12:]
         st.rerun()
     except (ProviderFailure, ValueError) as exc:
-        st.error(str(exc))
+        st.session_state['studio_failed_request'] = {**job, 'error': str(exc)}
+        st.rerun()
 if result := st.session_state.get('studio_mix'):
     st.subheader(result['plan']['title'])
     st.caption(f"Actual method: {result['method']} · {result['provider_calls']} Gemini calls · {result['duration_seconds'] // 60}:{result['duration_seconds'] % 60:02d}")
